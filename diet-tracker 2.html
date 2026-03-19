@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Diet Tracker" />
+  <meta name="theme-color" content="#0f1117" />
+  <title>Diet & Glucose Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #0f1117; }
+    body { font-family: 'DM Sans', 'Segoe UI', sans-serif; color: #e2e8f0; -webkit-font-smoothing: antialiased; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes slideIn { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
+    .meal-card { animation: fadeUp 0.3s ease forwards; }
+    .day-section { animation: slideIn 0.3s ease forwards; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2a2d3a; border-radius: 2px; }
+    textarea, input { -webkit-appearance: none; appearance: none; }
+    textarea:focus, input:focus { outline: none; }
+    .quick-btn:active { opacity: 0.7; }
+    .tab-btn:active { opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    const STORAGE_KEY = "diet_tracker_log_v2";
+    // Records retained indefinitely
+
+    const SYSTEM_PROMPT = `You are a personalized diet coach for a 48-year-old male with the following recent lab results:
+- A1C: 6.7% (diabetic range, greater than or equal to 6.5%)
+- Fasting Glucose: 200 mg/dL (high)
+- Triglycerides: 281 mg/dL (high, normal less than 170)
+- Total Cholesterol: 241 mg/dL (high)
+- HDL: 33 mg/dL (low, risk factor less than 40)
+- LDL: 156 mg/dL (borderline high)
+- Ferritin: 510 ng/mL (high)
+- Sodium: 134 mmol/L (slightly low)
+
+His primary dietary goals are:
+1. Lower blood sugar and A1C (reduce refined carbs and sugar aggressively)
+2. Lower triglycerides (cut sugar and alcohol)
+3. Raise HDL (increase healthy fats, exercise)
+4. Support liver health
+
+His lifestyle: busy professional, 10-hour workdays, wife does not cook much, has young children whose snacks he tends to eat, prefers quick and easy meals.
+
+When analyzing meals:
+- Score each meal 1-10 (10 = perfect for his goals)
+- Flag any high-carb, high-sugar, or triglyceride-raising items
+- Estimate carb grams roughly
+- Note triglyceride risk level
+- Be concise and practical
+
+When giving meal recommendations:
+- Keep them realistic and quick to prepare or grab
+- Consider his busy schedule
+- Focus on high protein, low carb, healthy fats
+- Give 3-5 specific suggestions
+
+Always respond in JSON format ONLY with no preamble and no markdown fences.
+For meal analysis use this exact structure: {"score": number, "carbEstimate": "Xg", "trigRisk": "low/medium/high", "sugarFlag": boolean, "feedback": "brief feedback", "improvements": "one practical swap suggestion"}
+For meal recommendations use this exact structure: {"recommendations": [{"name": "meal name", "description": "brief description", "carbEstimate": "Xg", "score": number, "trigRisk": "low/medium/high"}]}`;
+
+    const C = {
+      bg: "#0f1117", card: "#1a1d27", cardBorder: "#2a2d3a",
+      accent: "#00d4aa", accentDim: "#00d4aa22", accentBorder: "#00d4aa44",
+      warning: "#f59e0b", danger: "#ef4444", good: "#22c55e",
+      text: "#e2e8f0", textMuted: "#64748b", textDim: "#94a3b8",
+    };
+
+    const getMealTime = () => {
+      const h = new Date().getHours();
+      if (h < 10) return "breakfast";
+      if (h < 14) return "lunch";
+      if (h < 17) return "snack";
+      return "dinner";
+    };
+
+    const todayKey = () => new Date().toLocaleDateString('en-CA');
+
+    const formatDateLabel = (dateStr) => {
+      const today = todayKey();
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yKey = new Date(Date.now() - 86400000).toLocaleDateString('en-CA');
+      if (dateStr === today) return "Today";
+      if (dateStr === yKey) return "Yesterday";
+      return new Date(dateStr + "T12:00:00").toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    };
+
+    const loadLog = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch { return {}; }
+    };
+
+    const saveLog = (log) => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(log));
+      } catch (e) { console.error("Storage error", e); }
+    };
+
+    const ScoreBadge = ({ score }) => {
+      const color = score >= 7 ? C.good : score >= 5 ? C.warning : C.danger;
+      return (
+        <span style={{
+          display: "inline-flex", alignItems: "center", justifyContent: "center",
+          width: 34, height: 34, borderRadius: "50%", flexShrink: 0,
+          background: color + "22", border: "2px solid " + color,
+          color, fontWeight: 700, fontSize: 13
+        }}>{score}</span>
+      );
+    };
+
+    const TrigBadge = ({ risk }) => {
+      const map = { low: [C.good, "LOW"], medium: [C.warning, "MED"], high: [C.danger, "HIGH"] };
+      const [color, label] = map[risk] || [C.textMuted, (risk || "—").toUpperCase()];
+      return (
+        <span style={{
+          fontSize: 10, fontWeight: 700, letterSpacing: 1,
+          color, background: color + "18", border: "1px solid " + color + "44",
+          padding: "2px 7px", borderRadius: 4
+        }}>TRIG {label}</span>
+      );
+    };
+
+    const Pill = ({ label, value, color }) => (
+      <div style={{
+        background: color + "15", border: "1px solid " + color + "33",
+        borderRadius: 8, padding: "5px 8px", display: "flex",
+        flexDirection: "column", alignItems: "center", gap: 1, flex: 1
+      }}>
+        <span style={{ fontSize: 9, color: C.textMuted, letterSpacing: 1, textTransform: "uppercase" }}>{label}</span>
+        <span style={{ fontSize: 12, fontWeight: 700, color }}>{value}</span>
+      </div>
+    );
+
+    const Spinner = ({ label }) => (
+      <div style={{ display: "flex", alignItems: "center", gap: 8, color: C.textMuted, fontSize: 13 }}>
+        <div style={{
+          width: 15, height: 15, borderRadius: "50%",
+          border: "2px solid " + C.accentBorder, borderTopColor: C.accent,
+          animation: "spin 0.8s linear infinite"
+        }} />
+        {label || "Analyzing..."}
+      </div>
+    );
+
+    const MealCard = ({ entry, onDelete }) => {
+      const [expanded, setExpanded] = useState(true);
+      const accentColor = entry.analysis
+        ? (entry.analysis.score >= 7 ? C.good : entry.analysis.score >= 5 ? C.warning : C.danger)
+        : C.textMuted;
+
+      return (
+        <div className="meal-card" style={{
+          background: C.card, border: "1px solid " + C.cardBorder,
+          borderRadius: 14, padding: 14, position: "relative", overflow: "hidden"
+        }}>
+          <div style={{
+            position: "absolute", left: 0, top: 0, bottom: 0, width: 3,
+            background: accentColor, borderRadius: "14px 0 0 14px"
+          }} />
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+            <div style={{ flex: 1, paddingRight: 8 }} onClick={() => setExpanded(function(e){ return !e; })}>
+              <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 2 }}>{entry.text}</div>
+              <div style={{ fontSize: 11, color: C.textMuted, textTransform: "capitalize" }}>
+                {entry.mealType} · {entry.time}
+                {entry.analysis && (
+                  <span style={{ marginLeft: 6, color: C.accentBorder }}>
+                    {expanded ? " ▲" : " ▼"}
+                  </span>
+                )}
+                {entry.pending && <span style={{ marginLeft: 6, color: C.warning }}>· analyzing...</span>}
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {entry.analysis && <ScoreBadge score={entry.analysis.score} />}
+              <button onClick={onDelete} style={{
+                background: "none", border: "none", color: C.textMuted,
+                cursor: "pointer", fontSize: 18, padding: "0 2px", lineHeight: 1
+              }}>×</button>
+            </div>
+          </div>
+
+          {entry.error && (
+            <div style={{ fontSize: 12, color: C.danger, marginTop: 8 }}>Could not analyze — try again.</div>
+          )}
+
+          {entry.analysis && expanded && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                <span style={{
+                  fontSize: 11, color: C.accent, background: C.accentDim,
+                  border: "1px solid " + C.accentBorder, padding: "2px 8px",
+                  borderRadius: 4, fontFamily: "'DM Mono'"
+                }}>~{entry.analysis.carbEstimate} carbs</span>
+                <TrigBadge risk={entry.analysis.trigRisk} />
+                {entry.analysis.sugarFlag && (
+                  <span style={{
+                    fontSize: 10, fontWeight: 700, letterSpacing: 1,
+                    color: C.danger, background: C.danger + "18",
+                    border: "1px solid " + C.danger + "44", padding: "2px 7px", borderRadius: 4
+                  }}>SUGAR FLAG</span>
+                )}
+              </div>
+              <div style={{
+                fontSize: 13, color: C.textDim, lineHeight: 1.5,
+                borderTop: "1px solid " + C.cardBorder, paddingTop: 8, marginBottom: 6
+              }}>{entry.analysis.feedback}</div>
+              {entry.analysis.improvements && (
+                <div style={{
+                  fontSize: 12, color: C.warning, background: C.warning + "10",
+                  borderRadius: 8, padding: "7px 10px", borderLeft: "3px solid " + C.warning
+                }}>Tip: {entry.analysis.improvements}</div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    const calcStats = (entries) => {
+      if (!entries || entries.length === 0) return { totalCarbs: 0, avgScore: 0, highTrigMeals: 0, count: 0 };
+      const totalCarbs = entries.reduce(function(s, e){ return s + (parseInt(e.analysis && e.analysis.carbEstimate) || 0); }, 0);
+      const scored = entries.filter(function(e){ return e.analysis && e.analysis.score; });
+      const avgScore = scored.length ? Math.round(scored.reduce(function(s, e){ return s + e.analysis.score; }, 0) / scored.length) : 0;
+      const highTrigMeals = entries.filter(function(e){ return e.analysis && e.analysis.trigRisk === "high"; }).length;
+      return { totalCarbs, avgScore, highTrigMeals, count: entries.length };
+    };
+
+    function App() {
+      const [tab, setTab] = useState("log");
+      const [input, setInput] = useState("");
+      const [loading, setLoading] = useState(false);
+      const [allLog, setAllLog] = useState(loadLog);
+      const [recInput, setRecInput] = useState("");
+      const [recs, setRecs] = useState(null);
+      const [recLoading, setRecLoading] = useState(false);
+      const [clearConfirm, setClearConfirm] = useState(false);
+
+      useEffect(function(){ saveLog(allLog); }, [allLog]);
+
+      const todayEntries = allLog[todayKey()] || [];
+      const todayStats = calcStats(todayEntries);
+
+      const callClaude = async function(userMsg) {
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: "claude-sonnet-4-20250514",
+            max_tokens: 1000,
+            system: SYSTEM_PROMPT,
+            messages: [{ role: "user", content: userMsg }]
+          })
+        });
+        const data = await res.json();
+        const text = (data.content || []).map(function(b){ return b.text || ""; }).join("");
+        const clean = text.replace(/```json|```/g, "").trim();
+        return JSON.parse(clean);
+      };
+
+      const handleLogMeal = async function() {
+        if (!input.trim() || loading) return;
+        setLoading(true);
+        const mealText = input.trim();
+        const mealType = getMealTime();
+        const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        const dateKey = todayKey();
+        setInput("");
+        const tempId = Date.now();
+        const tempEntry = { id: tempId, text: mealText, time: timeStr, mealType, analysis: null, pending: true };
+        setAllLog(function(prev){
+          return Object.assign({}, prev, { [dateKey]: [tempEntry].concat(prev[dateKey] || []) });
+        });
+        try {
+          const result = await callClaude("Analyze this meal I just ate: \"" + mealText + "\". It's " + mealType + " time.");
+          setAllLog(function(prev){
+            return Object.assign({}, prev, {
+              [dateKey]: (prev[dateKey] || []).map(function(e){
+                return e.id === tempId ? Object.assign({}, e, { analysis: result, pending: false }) : e;
+              })
+            });
+          });
+        } catch(err) {
+          setAllLog(function(prev){
+            return Object.assign({}, prev, {
+              [dateKey]: (prev[dateKey] || []).map(function(e){
+                return e.id === tempId ? Object.assign({}, e, { error: true, pending: false }) : e;
+              })
+            });
+          });
+        }
+        setLoading(false);
+      };
+
+      const handleDeleteEntry = function(dateKey, id) {
+        setAllLog(function(prev){
+          const updated = (prev[dateKey] || []).filter(function(e){ return e.id !== id; });
+          if (updated.length === 0) {
+            const next = Object.assign({}, prev);
+            delete next[dateKey];
+            return next;
+          }
+          return Object.assign({}, prev, { [dateKey]: updated });
+        });
+      };
+
+      const handleGetRecs = async function() {
+        if (recLoading) return;
+        setRecLoading(true);
+        const prompt = recInput.trim()
+          ? "Give me meal recommendations. Context: \"" + recInput + "\". Time of day: " + getMealTime() + "."
+          : "Give me meal recommendations for " + getMealTime() + " right now. Keep them quick and easy.";
+        try {
+          const result = await callClaude(prompt);
+          setRecs(result);
+        } catch(e) { setRecs(null); }
+        setRecLoading(false);
+      };
+
+      const handleClearAll = function() {
+        if (clearConfirm) {
+          setAllLog({});
+          setClearConfirm(false);
+        } else {
+          setClearConfirm(true);
+          setTimeout(function(){ setClearConfirm(false); }, 3000);
+        }
+      };
+
+      const historyDays = Object.keys(allLog)
+        .filter(function(d){ return d !== todayKey(); })
+        .sort(function(a, b){ return b.localeCompare(a); });
+
+      const carbColor = todayStats.totalCarbs > 130 ? C.danger : todayStats.totalCarbs > 80 ? C.warning : C.good;
+      const scoreColor = todayStats.avgScore >= 7 ? C.good : todayStats.avgScore >= 5 ? C.warning : todayStats.avgScore > 0 ? C.danger : C.textMuted;
+      const trigColor = todayStats.highTrigMeals > 1 ? C.danger : todayStats.highTrigMeals > 0 ? C.warning : C.good;
+
+      return (
+        <div style={{ minHeight: "100vh", background: C.bg, color: C.text, paddingBottom: 60 }}>
+
+          {/* Header */}
+          <div style={{
+            background: "linear-gradient(135deg, #1a1d27 0%, #0f1117 100%)",
+            borderBottom: "1px solid " + C.cardBorder,
+            padding: "12px 16px 0",
+            position: "sticky", top: 0, zIndex: 10
+          }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+              <div>
+                <div style={{ fontSize: 10, letterSpacing: 2, color: C.accent, fontWeight: 600, textTransform: "uppercase", marginBottom: 2 }}>
+                  Metabolic Tracker
+                </div>
+                <h1 style={{ fontSize: 20, fontWeight: 700 }}>Diet &amp; Glucose Log</h1>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                <div style={{ fontSize: 12, color: C.textDim, fontFamily: "'DM Mono'" }}>
+                  {new Date().toLocaleDateString([], { month: "short", day: "numeric" })}
+                </div>
+                <button onClick={handleClearAll} style={{
+                  background: clearConfirm ? C.danger + "22" : "transparent",
+                  border: "1px solid " + (clearConfirm ? C.danger : C.cardBorder),
+                  borderRadius: 6, padding: "2px 8px",
+                  color: clearConfirm ? C.danger : C.textMuted,
+                  fontSize: 10, cursor: "pointer", fontFamily: "'DM Sans'",
+                  transition: "all 0.2s"
+                }}>
+                  {clearConfirm ? "Tap again to confirm" : "Clear all"}
+                </button>
+              </div>
+            </div>
+
+            {/* Stats bar */}
+            <div style={{
+              display: "flex", gap: 5, marginBottom: 10,
+              padding: "8px 10px", borderRadius: 10,
+              background: "#0f111788", border: "1px solid " + C.cardBorder
+            }}>
+              <Pill label="Carbs" value={"~" + todayStats.totalCarbs + "g"} color={carbColor} />
+              <Pill label="Avg Score" value={todayStats.count ? todayStats.avgScore : "—"} color={scoreColor} />
+              <Pill label="Hi-Trig" value={"" + todayStats.highTrigMeals} color={trigColor} />
+              <Pill label="Logged" value={"" + todayStats.count} color={C.accent} />
+            </div>
+
+            {/* Tabs */}
+            <div style={{ display: "flex", gap: 2 }}>
+              {[["log", "Log Meal"], ["recs", "Get Recs"], ["history", "History"]].map(function(item){
+                const id = item[0]; const label = item[1];
+                return (
+                  <button key={id} className="tab-btn" onClick={function(){ setTab(id); }} style={{
+                    flex: 1, padding: "9px 0",
+                    background: tab === id ? C.accentDim : "transparent",
+                    border: "none",
+                    borderBottom: tab === id ? "2px solid " + C.accent : "2px solid transparent",
+                    color: tab === id ? C.accent : C.textMuted,
+                    fontWeight: tab === id ? 600 : 400, fontSize: 12,
+                    cursor: "pointer", fontFamily: "'DM Sans'", transition: "all 0.2s"
+                  }}>{label}</button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ padding: "16px 16px 0" }}>
+
+            {/* LOG TAB */}
+            {tab === "log" && (
+              <div>
+                <div style={{
+                  background: C.card, border: "1px solid " + C.cardBorder,
+                  borderRadius: 14, padding: 14, marginBottom: 14
+                }}>
+                  <div style={{ fontSize: 11, color: C.textMuted, marginBottom: 8 }}>
+                    What did you just eat? Describe it naturally.
+                  </div>
+                  <textarea
+                    value={input}
+                    onChange={function(e){ setInput(e.target.value); }}
+                    onKeyDown={function(e){ if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleLogMeal(); } }}
+                    placeholder="e.g. rotisserie chicken, bag salad, olive oil dressing..."
+                    rows={3}
+                    style={{
+                      width: "100%", background: "#0f1117",
+                      border: "1px solid " + C.cardBorder, borderRadius: 10,
+                      padding: "10px 12px", color: C.text, fontSize: 15,
+                      resize: "none", lineHeight: 1.5, fontFamily: "'DM Sans'"
+                    }}
+                  />
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+                    {loading ? React.createElement(Spinner, null) : (
+                      <span style={{ fontSize: 11, color: C.textMuted }}>AI-powered analysis · saves automatically</span>
+                    )}
+                    <button onClick={handleLogMeal} disabled={!input.trim() || loading} style={{
+                      background: C.accent, color: "#0f1117", border: "none",
+                      borderRadius: 8, padding: "9px 20px", fontWeight: 700, fontSize: 14,
+                      cursor: input.trim() && !loading ? "pointer" : "not-allowed",
+                      opacity: input.trim() && !loading ? 1 : 0.4,
+                      fontFamily: "'DM Sans'", transition: "opacity 0.2s"
+                    }}>Log</button>
+                  </div>
+                </div>
+
+                {todayEntries.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "36px 20px", color: C.textMuted }}>
+                    <div style={{ fontSize: 38, marginBottom: 10 }}>🥗</div>
+                    <div style={{ fontSize: 14 }}>No meals logged today</div>
+                    <div style={{ fontSize: 12, marginTop: 4 }}>Meals save automatically and persist between sessions</div>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ fontSize: 11, color: C.textMuted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 2 }}>
+                      Today · {todayEntries.length} meal{todayEntries.length !== 1 ? "s" : ""}
+                    </div>
+                    {todayEntries.map(function(entry){
+                      return React.createElement(MealCard, {
+                        key: entry.id, entry,
+                        onDelete: function(){ handleDeleteEntry(todayKey(), entry.id); }
+                      });
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* RECS TAB */}
+            {tab === "recs" && (
+              <div>
+                <div style={{
+                  background: C.card, border: "1px solid " + C.cardBorder,
+                  borderRadius: 14, padding: 14, marginBottom: 14
+                }}>
+                  <div style={{ fontSize: 11, color: C.textMuted, marginBottom: 8 }}>
+                    Optional: describe your situation for better suggestions
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      value={recInput}
+                      onChange={function(e){ setRecInput(e.target.value); }}
+                      onKeyDown={function(e){ if (e.key === "Enter") handleGetRecs(); }}
+                      placeholder={"eating at desk, near Chipotle..."}
+                      style={{
+                        flex: 1, background: "#0f1117",
+                        border: "1px solid " + C.cardBorder, borderRadius: 10,
+                        padding: "10px 12px", color: C.text, fontSize: 15,
+                        fontFamily: "'DM Sans'"
+                      }}
+                    />
+                    <button onClick={handleGetRecs} disabled={recLoading} style={{
+                      background: C.accent, color: "#0f1117", border: "none",
+                      borderRadius: 10, padding: "10px 16px", fontWeight: 700, fontSize: 14,
+                      cursor: recLoading ? "not-allowed" : "pointer",
+                      opacity: recLoading ? 0.5 : 1,
+                      fontFamily: "'DM Sans'", whiteSpace: "nowrap"
+                    }}>{recLoading ? "..." : "Go"}</button>
+                  </div>
+                  {recLoading && <div style={{ marginTop: 10 }}>{React.createElement(Spinner, { label: "Getting recommendations..." })}</div>}
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+                    {["Quick breakfast", "Desk lunch", "Family dinner", "Late snack"].map(function(p){
+                      return (
+                        <button key={p} className="quick-btn" onClick={function(){ setRecInput(p); }} style={{
+                          background: "#0f1117", border: "1px solid " + C.cardBorder,
+                          borderRadius: 20, padding: "4px 12px", color: C.textDim,
+                          fontSize: 11, cursor: "pointer", fontFamily: "'DM Sans'"
+                        }}>{p}</button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {!recs && !recLoading && (
+                  <div style={{ textAlign: "center", padding: "36px 20px", color: C.textMuted }}>
+                    <div style={{ fontSize: 38, marginBottom: 10 }}>🍳</div>
+                    <div style={{ fontSize: 14 }}>Hit Go for meal suggestions</div>
+                    <div style={{ fontSize: 12, marginTop: 4 }}>Tailored to your A1C and triglycerides</div>
+                  </div>
+                )}
+
+                {recs && recs.recommendations && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {recs.recommendations.map(function(rec, i){
+                      return (
+                        <div key={i} className="meal-card" style={{
+                          background: C.card, border: "1px solid " + C.cardBorder,
+                          borderRadius: 14, padding: 14, position: "relative", overflow: "hidden"
+                        }}>
+                          <div style={{
+                            position: "absolute", left: 0, top: 0, bottom: 0, width: 3,
+                            background: C.accent, borderRadius: "14px 0 0 14px"
+                          }} />
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 }}>
+                            <div style={{ fontSize: 15, fontWeight: 600, flex: 1, paddingRight: 10 }}>{rec.name}</div>
+                            {React.createElement(ScoreBadge, { score: rec.score })}
+                          </div>
+                          <div style={{ fontSize: 13, color: C.textDim, lineHeight: 1.5, marginBottom: 8 }}>{rec.description}</div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <span style={{
+                              fontSize: 11, color: C.accent, background: C.accentDim,
+                              border: "1px solid " + C.accentBorder, padding: "2px 8px",
+                              borderRadius: 4, fontFamily: "'DM Mono'"
+                            }}>~{rec.carbEstimate} carbs</span>
+                            {React.createElement(TrigBadge, { risk: rec.trigRisk })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* HISTORY TAB */}
+            {tab === "history" && (
+              <div>
+                {historyDays.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "36px 20px", color: C.textMuted }}>
+                    <div style={{ fontSize: 38, marginBottom: 10 }}>📅</div>
+                    <div style={{ fontSize: 14 }}>No history yet</div>
+                    <div style={{ fontSize: 12, marginTop: 4 }}>Past meals appear here — saved indefinitely</div>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                    {historyDays.map(function(dateKey){
+                      const entries = allLog[dateKey] || [];
+                      const stats = calcStats(entries);
+                      const cColor = stats.totalCarbs > 130 ? C.danger : stats.totalCarbs > 80 ? C.warning : C.good;
+                      const sColor = stats.avgScore >= 7 ? C.good : stats.avgScore >= 5 ? C.warning : C.danger;
+                      return (
+                        <div key={dateKey} className="day-section">
+                          <div style={{
+                            display: "flex", justifyContent: "space-between", alignItems: "center",
+                            marginBottom: 8, paddingBottom: 8,
+                            borderBottom: "1px solid " + C.cardBorder
+                          }}>
+                            <div>
+                              <div style={{ fontSize: 14, fontWeight: 600 }}>{formatDateLabel(dateKey)}</div>
+                              <div style={{ fontSize: 11, color: C.textMuted }}>{entries.length} meal{entries.length !== 1 ? "s" : ""}</div>
+                            </div>
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <span style={{
+                                fontSize: 11, color: cColor, background: cColor + "15",
+                                border: "1px solid " + cColor + "30", padding: "2px 8px", borderRadius: 4,
+                                fontFamily: "'DM Mono'"
+                              }}>~{stats.totalCarbs}g</span>
+                              <span style={{
+                                fontSize: 11, color: sColor, background: sColor + "15",
+                                border: "1px solid " + sColor + "30", padding: "2px 8px", borderRadius: 4, fontWeight: 600
+                              }}>avg {stats.avgScore}/10</span>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                            {entries.map(function(entry){
+                              return React.createElement(MealCard, {
+                                key: entry.id, entry,
+                                onDelete: function(){ handleDeleteEntry(dateKey, entry.id); }
+                              });
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Lab Goals */}
+            <div style={{
+              marginTop: 20, padding: 12, borderRadius: 12,
+              background: "#1a1d2788", border: "1px solid " + C.cardBorder
+            }}>
+              <div style={{ fontSize: 9, color: C.textMuted, letterSpacing: 1, textTransform: "uppercase", marginBottom: 8 }}>
+                Your Lab Goals
+              </div>
+              <div style={{ display: "flex", gap: 5 }}>
+                {[
+                  ["A1C", "6.7%", "goal <6.5%", C.danger],
+                  ["Glucose", "200", "goal <100", C.danger],
+                  ["Trig.", "281", "goal <170", C.warning],
+                  ["HDL", "33", "goal >40", C.warning],
+                ].map(function(item){
+                  const label = item[0]; const current = item[1]; const target = item[2]; const color = item[3];
+                  return (
+                    <div key={label} style={{
+                      flex: 1, background: color + "10",
+                      border: "1px solid " + color + "22", borderRadius: 8, padding: "6px 6px"
+                    }}>
+                      <div style={{ fontSize: 9, color: C.textMuted }}>{label}</div>
+                      <div style={{ fontSize: 12, fontWeight: 700, color }}>{current}</div>
+                      <div style={{ fontSize: 9, color: C.textMuted }}>{target}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App, null));
+  </script>
+</body>
+</html>
